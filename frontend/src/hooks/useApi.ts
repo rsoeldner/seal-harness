@@ -787,17 +787,60 @@ export interface ProviderModelCatalogue {
   reached: boolean
   error: string | null
 }
+/** How long a successfully fetched catalogue stays fresh.
+ *
+ *  The Providers tab mounts the form on every provider click, so without this
+ *  each click is an outbound round-trip to ollama.com. 30 s mirrors the TTL
+ *  `Seal.Providers.OllamaReadinessProbe` already uses for the same kind of
+ *  observation, so the two behave alike rather than inventing a second
+ *  refresh rhythm.
+ */
+export const PROVIDER_MODELS_TTL_MS = 30_000
+
+interface CatalogueEntry {
+  models: string[]
+  fetchedAt: number
+}
+
+/** Module-level on purpose: the cache must outlive the component, because the
+ *  thing we are avoiding is the re-mount, not a re-render.
+ *
+ *  Only SUCCESSES are stored. Caching a failure would pin a transient outage
+ *  in place for the whole TTL, so a recovered endpoint would still read as
+ *  broken — and an absence of evidence is not worth memoising. */
+const catalogueCache = new Map<string, CatalogueEntry>()
+
+/** Drop every cached catalogue. Exported for tests; also the escape hatch if a
+ *  caller ever needs a guaranteed-fresh read. */
+export function clearProviderModelsCache(): void {
+  catalogueCache.clear()
+}
+
+function cacheGet(provider: string): string[] | null {
+  const hit = catalogueCache.get(provider)
+  if (hit === undefined) return null
+  if (Date.now() - hit.fetchedAt >= PROVIDER_MODELS_TTL_MS) {
+    catalogueCache.delete(provider)
+    return null
+  }
+  return hit.models
+}
 
 /** Fetch a provider's model catalogue, keeping failure distinguishable from
  *  emptiness. Pass `null` to ask nothing (no catalogue for this provider). */
 export function useProviderModels(provider: string | null): ProviderModelCatalogue {
-  const [state, setState] = useState<ProviderModelCatalogue>({
-    models: null, loading: false, reached: false, error: null,
-  })
+  const [state, setState] = useState<ProviderModelCatalogue>(() => initialCatalogueState(provider))
 
   useEffect(() => {
     if (provider === null) {
       setState({ models: null, loading: false, reached: false, error: null })
+      return
+    }
+    // A cache hit is served synchronously, with no loading flash: the data is
+    // already in hand, and flickering an empty list would be a lie about it.
+    const cached = cacheGet(provider)
+    if (cached !== null) {
+      setState({ models: cached, loading: false, reached: true, error: null })
       return
     }
     let cancelled = false
@@ -821,6 +864,7 @@ export function useProviderModels(provider: string | null): ProviderModelCatalog
         const models = body
           .map((r) => (r as { name?: unknown }).name)
           .filter((n): n is string => typeof n === 'string' && n.length > 0)
+        catalogueCache.set(provider, { models, fetchedAt: Date.now() })
         setState({ models, loading: false, reached: true, error: null })
         return
       }
@@ -838,6 +882,15 @@ export function useProviderModels(provider: string | null): ProviderModelCatalog
   }, [provider])
 
   return state
+}
+
+/** The state a component starts in. A cached catalogue is available on the
+ *  very first render, which is what keeps a re-mount free of a loading flash. */
+function initialCatalogueState(provider: string | null): ProviderModelCatalogue {
+  const cached = provider === null ? null : cacheGet(provider)
+  return cached === null
+    ? { models: null, loading: false, reached: false, error: null }
+    : { models: cached, loading: false, reached: true, error: null }
 }
 
 /** Fetch the full context-window spec for a single model — the denominator

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, waitFor } from '@testing-library/react'
-import { useProviderModels } from '../useApi'
+import { useProviderModels, clearProviderModelsCache, PROVIDER_MODELS_TTL_MS } from '../useApi'
 
 /**
  * The model catalogue hook, used by the Providers tab so an Ollama Cloud edit
@@ -19,6 +19,9 @@ const fetchMock = vi.fn()
 
 beforeEach(() => {
   fetchMock.mockReset()
+  // The cache is module-level (it outlives a component on purpose), so every
+  // test must start from a known state or it inherits the previous one.
+  clearProviderModelsCache()
   vi.stubGlobal('fetch', fetchMock)
 })
 
@@ -107,5 +110,78 @@ describe('useProviderModels', () => {
     resolveSlow?.(json(200, [{ name: 'gemma4:31b' }]))
     await new Promise((r) => setTimeout(r, 20))
     expect(result.current.models).toEqual(['llama3.2'])
+  })
+})
+
+describe('useProviderModels — TTL cache', () => {
+  it('does not refetch a catalogue it fetched moments ago', async () => {
+    fetchMock.mockResolvedValue(json(200, [{ name: 'gemma4:31b' }]))
+    const first = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(first.result.current.models).toEqual(['gemma4:31b']))
+    first.unmount()
+
+    // Re-selecting the provider (remount, or clicking it again) must not hit
+    // the network again inside the TTL. This is the whole point: the Providers
+    // tab re-mounts the form on every click.
+    const second = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(second.result.current.models).toEqual(['gemma4:31b']))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('refetches once the TTL has elapsed', async () => {
+    vi.useFakeTimers()
+    try {
+      fetchMock.mockResolvedValue(json(200, [{ name: 'gemma4:31b' }]))
+      const first = renderHook(() => useProviderModels('ollama-cloud'))
+      await vi.waitFor(() => expect(first.result.current.models).toEqual(['gemma4:31b']))
+      first.unmount()
+
+      vi.advanceTimersByTime(PROVIDER_MODELS_TTL_MS + 1)
+
+      const second = renderHook(() => useProviderModels('ollama-cloud'))
+      await vi.waitFor(() => expect(second.result.current.models).toEqual(['gemma4:31b']))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('caches per provider, not globally', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('ollama-cloud') ? json(200, [{ name: 'gemma4:31b' }]) : json(200, [{ name: 'llama3.2' }]),
+    )
+    const a = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(a.result.current.models).toEqual(['gemma4:31b']))
+    a.unmount()
+
+    const b = renderHook(() => useProviderModels('ollama'))
+    await waitFor(() => expect(b.result.current.models).toEqual(['llama3.2']))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does NOT cache a failure — the next click must retry', async () => {
+    fetchMock.mockResolvedValueOnce(json(502, { error: 'unreachable' }))
+    const first = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(first.result.current.error).toBe('unreachable'))
+    first.unmount()
+
+    // Caching an absence of evidence would pin a transient outage in place for
+    // the whole TTL, so a recovered endpoint would still look broken.
+    fetchMock.mockResolvedValueOnce(json(200, [{ name: 'gemma4:31b' }]))
+    const second = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(second.result.current.models).toEqual(['gemma4:31b']))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('serves a cached catalogue without a loading flash', async () => {
+    fetchMock.mockResolvedValue(json(200, [{ name: 'gemma4:31b' }]))
+    const first = renderHook(() => useProviderModels('ollama-cloud'))
+    await waitFor(() => expect(first.result.current.models).toEqual(['gemma4:31b']))
+    first.unmount()
+
+    const second = renderHook(() => useProviderModels('ollama-cloud'))
+    // First render of a cache hit already has the data.
+    expect(second.result.current.loading).toBe(false)
+    expect(second.result.current.models).toEqual(['gemma4:31b'])
   })
 })

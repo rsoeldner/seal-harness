@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react'
 import { ProvidersView } from '../ProvidersView'
 import type { ProviderDetail } from '../../types'
+import { clearProviderModelsCache } from '../../hooks/useApi'
 
 /**
  * The Providers tab must offer the same live model picker as the setup wizard,
@@ -44,7 +45,14 @@ function wire(opts: { providers: ProviderDetail[]; catalogue?: unknown; catalogu
   })
 }
 
-beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
+beforeEach(() => {
+  fetchMock.mockReset()
+  // The catalogue cache is module-level and outlives a test, so each case must
+  // start cold — otherwise the previous case's success is served instead of
+  // this case's stubbed response.
+  clearProviderModelsCache()
+  vi.stubGlobal('fetch', fetchMock)
+})
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('ProvidersView — Ollama Cloud catalogue', () => {
