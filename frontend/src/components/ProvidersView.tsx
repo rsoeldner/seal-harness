@@ -17,6 +17,7 @@ import {
   setDefaultProvider,
   updateProvider,
   useAllProviders,
+  useProviderModels,
 } from '../hooks/useApi'
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -379,6 +380,33 @@ export function ProvidersView() {
   const isKeyless = selected?.authStatus === 'keyless'
   const isOllama = selected?.name === 'ollama' || (creating && formName === 'ollama')
 
+  // The live model catalogue, for the two providers whose catalogue is public
+  // and enumerable. Ollama Cloud is the reported case: its `staticModelsFor`
+  // entry is `[]`, so editing it used to offer no suggestions at all.
+  //
+  // `null` for every other provider means "we do not ask", which is why the
+  // source line below does not render for them — a claim of "fetched 0 models"
+  // about a provider we never asked would be a lie about our own behaviour.
+  const catalogueProvider =
+    (creating || editing !== null) && (formName === 'ollama-cloud' || formName === 'ollama')
+      ? formName
+      : null
+  const catalogue = useProviderModels(catalogueProvider)
+
+  // The operator-facing count. Three forms, deliberately distinct.
+  const fetchNote: string | null =
+    catalogueProvider === null
+      ? null
+      : catalogue.error !== null
+        ? `could not fetch models from the Ollama API — ${catalogue.error}`
+        : catalogue.loading
+          ? 'fetching models from the Ollama API…'
+          : catalogue.models !== null && catalogue.models.length > 0
+            ? `fetched ${catalogue.models.length} models from the Ollama API`
+            : catalogue.models !== null
+              ? 'Ollama Cloud reported no models'
+              : null
+
   // ── Render ──────────────────────────────────────────────────────────
   return (
     <div className="flex flex-1 min-h-0" style={{ background: 'var(--bg-base)' }}>
@@ -606,7 +634,15 @@ export function ProvidersView() {
               isOpenAIType={formName === 'openai-compatible'}
               showBaseUrl={showBaseUrl}
               baseUrlError={requiresBaseUrl && !baseUrlOk ? 'Enter an http:// or https:// URL.' : null}
+              modelOptions={catalogue.models}
+              modelError={catalogue.error}
+              modelsLoading={catalogue.loading}
             />
+            {fetchNote !== null && (
+              <div data-testid="provider-model-source" style={{ fontSize: 11, color: 'var(--text-faint)' }}>
+                {fetchNote}
+              </div>
+            )}
 
             {formError && (
               <div

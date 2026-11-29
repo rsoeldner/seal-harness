@@ -766,6 +766,80 @@ export async function fetchProviderModels(provider: string): Promise<ProviderMod
   return Array.isArray(data) ? data : []
 }
 
+/** The result of asking one provider for its model catalogue.
+ *
+ *  Four states, deliberately not collapsed:
+ *
+ *  - `models === null && !loading` — nothing was asked (no provider selected);
+ *  - `models` non-empty — a catalogue we successfully read;
+ *  - `models === []`, `reached` — a catalogue that really is empty;
+ *  - `error !== null`, `reached === false` — we could not ask.
+ *
+ *  The last two must never render the same. "This provider has no models" and
+ *  "we could not reach the provider" are different claims, and only one of them
+ *  is one we have earned. `error` is separate from `fetchProviderModels`, which
+ *  collapses every failure into `[]` because a combobox must stay usable — a
+ *  good default there, the wrong answer for a form that reports what happened.
+ */
+export interface ProviderModelCatalogue {
+  models: string[] | null
+  loading: boolean
+  reached: boolean
+  error: string | null
+}
+
+/** Fetch a provider's model catalogue, keeping failure distinguishable from
+ *  emptiness. Pass `null` to ask nothing (no catalogue for this provider). */
+export function useProviderModels(provider: string | null): ProviderModelCatalogue {
+  const [state, setState] = useState<ProviderModelCatalogue>({
+    models: null, loading: false, reached: false, error: null,
+  })
+
+  useEffect(() => {
+    if (provider === null) {
+      setState({ models: null, loading: false, reached: false, error: null })
+      return
+    }
+    let cancelled = false
+    setState({ models: null, loading: true, reached: false, error: null })
+    ;(async () => {
+      let res: Response
+      try {
+        res = await fetch(`/api/providers/${encodeURIComponent(provider)}/models`)
+      } catch {
+        if (!cancelled) {
+          setState({ models: null, loading: false, reached: false,
+            error: 'could not reach the gateway to load the model list' })
+        }
+        return
+      }
+      if (cancelled) return
+      let body: unknown = null
+      try { body = await res.json() } catch { body = null }
+      if (cancelled) return
+      if (res.ok && Array.isArray(body)) {
+        const models = body
+          .map((r) => (r as { name?: unknown }).name)
+          .filter((n): n is string => typeof n === 'string' && n.length > 0)
+        setState({ models, loading: false, reached: true, error: null })
+        return
+      }
+      const record = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
+      setState({
+        models: null,
+        loading: false,
+        reached: false,
+        error: typeof record.error === 'string' && record.error.length > 0
+          ? record.error
+          : `could not load the model list (${res.status})`,
+      })
+    })()
+    return () => { cancelled = true }
+  }, [provider])
+
+  return state
+}
+
 /** Fetch the full context-window spec for a single model — the denominator
  *  for the "tokens / context window" session stat (roadmap § 7b deliverable
  *  7). Returns null on any failure. Never throws. */

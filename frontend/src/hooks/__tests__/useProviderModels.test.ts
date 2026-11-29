@@ -1,0 +1,111 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { renderHook, waitFor } from '@testing-library/react'
+import { useProviderModels } from '../useApi'
+
+/**
+ * The model catalogue hook, used by the Providers tab so an Ollama Cloud edit
+ * gets the same live list the setup wizard has.
+ *
+ * Four states must stay distinguishable — collapsing them is how the UI ends
+ * up claiming "no models" when it merely could not ask:
+ *
+ *   idle / not-fetched   -> no list (plain input)
+ *   fetched with models  -> the list
+ *   fetched, empty       -> an empty list, and `reached === true`
+ *   fetch FAILED         -> `error` set, `reached === false`
+ */
+
+const fetchMock = vi.fn()
+
+beforeEach(() => {
+  fetchMock.mockReset()
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+function json(status: number, body: unknown) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => body,
+  } as Response
+}
+
+describe('useProviderModels', () => {
+  it('fetches the catalogue for the given provider', async () => {
+    fetchMock.mockResolvedValue(json(200, [{ name: 'gemma4:31b', contextWindow: 0 }]))
+    const { result } = renderHook(() => useProviderModels('ollama-cloud'))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.models).toEqual(['gemma4:31b'])
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/providers/ollama-cloud/models'),
+    )
+  })
+
+  it('reports a reachable-but-empty catalogue as empty, not as a failure', async () => {
+    fetchMock.mockResolvedValue(json(200, []))
+    const { result } = renderHook(() => useProviderModels('ollama-cloud'))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.models).toEqual([])
+    expect(result.current.reached).toBe(true)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('reports an unreachable catalogue as an error and remembers the count', async () => {
+    fetchMock.mockResolvedValue(json(502, { error: 'Ollama Cloud is unreachable' }))
+    const { result } = renderHook(() => useProviderModels('ollama-cloud'))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.reached).toBe(false)
+    expect(result.current.error).toBe('Ollama Cloud is unreachable')
+    // Never an empty list masquerading as an answer.
+    expect(result.current.models).toBeNull()
+  })
+
+  it('does not fetch when the provider is null', async () => {
+    const { result } = renderHook(() => useProviderModels(null))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.current.models).toBeNull()
+    expect(result.current.loading).toBe(false)
+  })
+
+  it('re-fetches when the provider changes', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('ollama-cloud')
+        ? json(200, [{ name: 'gemma4:31b' }])
+        : json(200, [{ name: 'llama3.2' }]),
+    )
+    const { result, rerender } = renderHook(({ p }: { p: string | null }) => useProviderModels(p), {
+      initialProps: { p: 'ollama-cloud' as string | null },
+    })
+    await waitFor(() => expect(result.current.models).toEqual(['gemma4:31b']))
+
+    rerender({ p: 'ollama' })
+    await waitFor(() => expect(result.current.models).toEqual(['llama3.2']))
+  })
+
+  it('discards a stale response for a provider the caller moved away from', async () => {
+    let resolveSlow: ((r: Response) => void) | undefined
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('ollama-cloud')) {
+        return new Promise<Response>((res) => { resolveSlow = res })
+      }
+      return Promise.resolve(json(200, [{ name: 'llama3.2' }]))
+    })
+    const { result, rerender } = renderHook(({ p }: { p: string | null }) => useProviderModels(p), {
+      initialProps: { p: 'ollama-cloud' as string | null },
+    })
+    rerender({ p: 'ollama' })
+    await waitFor(() => expect(result.current.models).toEqual(['llama3.2']))
+
+    // The slow cloud response lands late; it must not overwrite the local list.
+    resolveSlow?.(json(200, [{ name: 'gemma4:31b' }]))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(result.current.models).toEqual(['llama3.2'])
+  })
+})

@@ -29,6 +29,11 @@ vi.mock('../../hooks/useApi', () => ({
     error: providersError,
     refresh: vi.fn(),
   }),
+  // No catalogue in these tests: every provider under test is anthropic-ish,
+  // so the model picker keeps its plain-input path.
+  useProviderModels: () => ({
+    models: null, loading: false, reached: false, error: null,
+  }),
 }))
 
 // ── Helpers ──────────────────────────────────────────────────────────────
